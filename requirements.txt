@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+sqlalchemy
+psycopg2-binary
+streamlit
+langchain
+langchain-community
+chromadb
+python-dotenv
+pydantic
