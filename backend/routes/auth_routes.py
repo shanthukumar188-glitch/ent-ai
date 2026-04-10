@@ -18,44 +18,31 @@ def get_db():
         db.close()
 
 
-# 🔹 REGISTER
+from backend.utils.hashing import hash_password
+
 @router.post("/register")
 def register(user: UserCreate, db: Session = Depends(get_db)):
 
-    # 🔒 Password validation
-    if not validate_password(user.password):
-        return {
-            "error": "Password must be 8+ chars, include 1 capital letter and 1 number"
-        }
-
-    # 🔥 ONLY ONE ADMIN CHECK
-    if user.role == "Admin":
-        existing_admin = db.query(User).filter(User.role == "Admin").first()
+    # 🔥 ONLY ONE ADMIN
+    if user.role == "admin":
+        existing_admin = db.query(User).filter(User.role == "admin").first()
         if existing_admin:
             return {"error": "Admin already exists"}
 
-    # 🔐 Hash password
-    hashed_password = hashlib.sha256(user.password.encode()).hexdigest()
+    # 🔥 HASH PASSWORD HERE
+    hashed_pw = hash_password(user.password)
 
-    # 👤 Create user
     new_user = User(
         username=user.username,
-        email=None,
-        password_hash=hashed_password,  # ✅ correct column
-        role=user.role,
-        is_active=True
+        password=hashed_pw,
+        role=user.role
     )
 
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
 
-    return {
-        "message": "User registered successfully",
-        "user_id": str(new_user.id)
-    }
-
-
+    return {"message": "User created"}
 # 🔹 LOGIN
 @router.post("/login")
 def login(user: UserLogin, db: Session = Depends(get_db)):

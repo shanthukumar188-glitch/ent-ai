@@ -1,64 +1,40 @@
-from langchain_chroma import Chroma
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+from backend.database import SessionLocal
 from backend.rag.embeddings import get_embeddings
-from langchain_groq import ChatGroq
 
 
 class RAGService:
     def __init__(self):
-        self.embedding = get_embeddings()
+        self.db: Session = SessionLocal()
+        self.embedder = get_embeddings()
 
-        self.db = Chroma(
-            persist_directory="backend/rag/vector_store",
-            embedding_function=self.embedding
-        )
+    def search(self, query: str, role: str):
+        # ✅ generate embedding
+        embedding = self.embedder.encode(query).tolist()
 
-        self.llm = ChatGroq(
-            model="llama-3.1-8b-instant",
-            temperature=0.2
-        )
+        # ✅ convert to string for pgvector
+        embedding_str = str(embedding)
 
-    # ✅ FIXED FUNCTION (added role)
-    def query(self, query: str, role: str = "Employee"):
-        docs = self.db.similarity_search(query, k=6)
+        # ✅ SQL with role filtering + vector casting
+        sql = text("""
+            SELECT dc.chunk_text
+            FROM vector_store.rag_embeddings re
+            JOIN vector_store.document_chunks dc ON re.chunk_id = dc.id
+            JOIN app.documents d ON dc.document_id = d.id
+            WHERE d.is_active = TRUE
+            AND (
+                :role = 'Admin'
+                OR (:role = 'HR' AND d.category = 'hr')
+                OR (:role = 'Employee' AND d.category = 'general')
+            )
+            ORDER BY re.embedding <-> CAST(:embedding AS vector)
+            LIMIT 5
+        """)
 
-        print(f"🔎 Retrieved docs: {len(docs)}")
+        results = self.db.execute(sql, {
+            "embedding": embedding_str,
+            "role": role
+        }).fetchall()
 
-        if not docs:
-            return "No relevant policy found."
-
-        context = "\n\n".join([
-            f"[Policy Extract {i+1}]\n{doc.page_content}"
-            for i, doc in enumerate(docs)
-        ])
-
-        # 🔥 Role-aware prompt
-        prompt = f"""
-You are an expert HR assistant.
-
-USER ROLE: {role}
-
-STRICT RULES:
-- Answer ONLY from the context
-- Be precise and professional
-- Adapt answer based on role:
-    - Admin → full details
-    - HR → operational details
-    - Employee → simple explanation
-
-CONTEXT:
-{context}
-
-QUESTION:
-{query}
-
-FORMAT:
-1. Short explanation (2–3 lines)
-2. Key points (bullets)
-3. Important rules/conditions
-
-FINAL ANSWER:
-"""
-
-        response = self.llm.invoke(prompt)
-
-        return response.content
+        return [r[0] for r in results]

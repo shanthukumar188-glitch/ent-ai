@@ -1,50 +1,94 @@
 import os
-from langchain_community.document_loaders import PyPDFLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_chroma import Chroma
+from backend.database import SessionLocal
 from backend.rag.embeddings import get_embeddings
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+from PyPDF2 import PdfReader
+from sqlalchemy import text
+import uuid
 
-POLICY_PATH = "storage/policies"   # ✅ FIXED
+def get_category_from_path(path):
+    path = path.lower()
+
+    if "hr" in path:
+        return "hr"
+    elif "admin" in path:
+        return "admin"
+    else:
+        return "general"
 
 
-def load_and_index_policies():
-    documents = []
+def load_to_pgvector():
+    db = SessionLocal()
+    embedder = get_embeddings()
 
-    for root, dirs, files in os.walk(POLICY_PATH):
-        for file in files:
-            if file.endswith(".pdf"):
-                full_path = os.path.join(root, file)
-
-                print(f"📄 Loading: {full_path}")
-
-                loader = PyPDFLoader(full_path)
-                docs = loader.load()
-
-                documents.extend(docs)
-
-    if not documents:
-        print("❌ No documents found")
-        return
-
-    print(f"✅ Loaded {len(documents)} pages")
+    base_path = "storage/policies"
 
     splitter = RecursiveCharacterTextSplitter(
-        chunk_size=800,
-        chunk_overlap=150
+        chunk_size=500,
+        chunk_overlap=100
     )
 
-    chunks = splitter.split_documents(documents)
+    for root, _, files in os.walk(base_path):
+        for file in files:
+            if not file.endswith(".pdf"):
+                continue
 
-    print(f"✅ TOTAL DOCUMENT CHUNKS: {len(chunks)}")
+            full_path = os.path.join(root, file)
 
-    embedding = get_embeddings()
+            print(f"📄 {full_path}")
 
-    db = Chroma.from_documents(
-        documents=chunks,
-        embedding=embedding,
-        persist_directory="backend/rag/vector_store"
-    )
+            category = get_category_from_path(full_path)
 
-    db.persist()
+            # 👉 INSERT DOCUMENT
+            doc_id = str(uuid.uuid4())
 
-    print("🔥 RAG INDEX BUILT SUCCESSFULLY")
+            db.execute(text("""
+                INSERT INTO app.documents (id, file_name, file_path, category)
+                VALUES (:id, :name, :path, :cat)
+                ON CONFLICT (file_path) DO NOTHING
+            """), {
+                "id": doc_id,
+                "name": file,
+                "path": full_path,
+                "cat": category
+            })
+
+            # 👉 READ PDF
+            reader = PdfReader(full_path)
+            text_data = ""
+
+            for page in reader.pages:
+                text_data += page.extract_text() or ""
+
+            chunks = splitter.split_text(text_data)
+
+            for i, chunk in enumerate(chunks):
+                chunk_id = str(uuid.uuid4())
+
+                # INSERT CHUNK
+                db.execute(text("""
+                    INSERT INTO vector_store.document_chunks
+                    (id, document_id, chunk_index, chunk_text)
+                    VALUES (:id, :doc_id, :idx, :text)
+                """), {
+                    "id": chunk_id,
+                    "doc_id": doc_id,
+                    "idx": i,
+                    "text": chunk
+                })
+
+                embedder = get_embeddings()
+                embedding = embedder.encode(chunk).tolist()
+
+                db.execute(text("""
+                    INSERT INTO vector_store.rag_embeddings
+                    (id, chunk_id, embedding)
+                    VALUES (:id, :chunk_id, :embedding)
+                """), {
+                    "id": str(uuid.uuid4()),
+                    "chunk_id": chunk_id,
+                    "embedding": embedding
+                })
+
+    db.commit()
+    print("✅ PGVECTOR INDEXING COMPLETE")
