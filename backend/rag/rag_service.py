@@ -1,47 +1,49 @@
-from langchain_community.vectorstores import Chroma
+from langchain_chroma import Chroma
 from backend.rag.embeddings import get_embeddings
 from langchain_groq import ChatGroq
 
 
 class RAGService:
     def __init__(self):
+        self.embedding = get_embeddings()
+
         self.db = Chroma(
-            persist_directory="backend/rag/chroma_db",
-            embedding_function=get_embeddings()
+            persist_directory="backend/rag/vector_store",
+            embedding_function=self.embedding
         )
 
-        # ✅ WORKING MODEL
         self.llm = ChatGroq(
             model="llama-3.1-8b-instant",
             temperature=0.2
         )
 
-    def query(self, query: str, role: str):
-        # 🔎 Step 1: Retrieve relevant docs
-        docs = self.db.similarity_search(query, k=5)
+    # ✅ FIXED FUNCTION (added role)
+    def query(self, query: str, role: str = "Employee"):
+        docs = self.db.similarity_search(query, k=6)
 
-        print("🔎 Retrieved docs:", len(docs))
+        print(f"🔎 Retrieved docs: {len(docs)}")
 
         if not docs:
-            return "I couldn't find any relevant policy information."
+            return "No relevant policy found."
 
-        # 🔥 Step 2: Build clean context
-        context = "\n\n".join([doc.page_content for doc in docs])
+        context = "\n\n".join([
+            f"[Policy Extract {i+1}]\n{doc.page_content}"
+            for i, doc in enumerate(docs)
+        ])
 
-        # 🔥 Step 3: STRONG PROMPT (CRITICAL FIX)
+        # 🔥 Role-aware prompt
         prompt = f"""
-You are an intelligent HR policy assistant.
+You are an expert HR assistant.
 
-Your job:
-- Answer ONLY using the provided context
-- Do NOT say "no policy found" if context exists
-- Extract actual rules and explain clearly
-- Give clean, professional answers like ChatGPT
+USER ROLE: {role}
 
-FORMAT:
-- Short introduction
-- Bullet points if needed
-- Clear explanation
+STRICT RULES:
+- Answer ONLY from the context
+- Be precise and professional
+- Adapt answer based on role:
+    - Admin → full details
+    - HR → operational details
+    - Employee → simple explanation
 
 CONTEXT:
 {context}
@@ -49,16 +51,14 @@ CONTEXT:
 QUESTION:
 {query}
 
-ANSWER:
+FORMAT:
+1. Short explanation (2–3 lines)
+2. Key points (bullets)
+3. Important rules/conditions
+
+FINAL ANSWER:
 """
 
-        # 🔥 Step 4: LLM call
         response = self.llm.invoke(prompt)
 
-        answer = response.content.strip()
-
-        # 🧹 Step 5: Clean formatting
-        answer = answer.replace("**", "")
-        answer = answer.replace("\n\n\n", "\n\n")
-
-        return answer
+        return response.content
